@@ -1,0 +1,813 @@
+import { useState, useEffect, useCallback } from “react”;
+import {
+LineChart, Line, XAxis, YAxis, CartesianGrid, Tooltip,
+ResponsiveContainer, Legend, ReferenceLine
+} from “recharts”;
+
+// ─── CONSTANTS ────────────────────────────────────────────────────────────────
+const ACTIVITY_OPTIONS = [
+{ label: “久坐（辦公室工作）”, value: 1.2 },
+{ label: “輕度活動（每週 1-3 次）”, value: 1.375 },
+{ label: “中度活動（每週 3-5 次）”, value: 1.55 },
+{ label: “高度活動（每週 6-7 次）”, value: 1.725 },
+{ label: “極高度（每天高強度）”, value: 1.9 },
+];
+
+const FOOD_DB = [
+{ name: “白飯”, per100: { cal: 130, p: 2.7, c: 28, f: 0.3, fiber: 0.3 }, unit: “g” },
+{ name: “舒肥雞胸肉”, per100: { cal: 120, p: 23, c: 0, f: 2.5, fiber: 0 }, unit: “g” },
+{ name: “牛肉（瘦）”, per100: { cal: 175, p: 26, c: 0, f: 7, fiber: 0 }, unit: “g” },
+{ name: “板豆腐”, per100: { cal: 76, p: 8, c: 2, f: 4, fiber: 0.3 }, unit: “g” },
+{ name: “溫泉蛋”, per100: { cal: 68, p: 6.3, c: 0.6, f: 4.5, fiber: 0 }, unit: “g” },
+{ name: “乳清蛋白”, per100: { cal: 380, p: 75, c: 7, f: 4, fiber: 0 }, unit: “g” },
+{ name: “無糖希臘優格”, per100: { cal: 59, p: 10, c: 3.6, f: 0.4, fiber: 0 }, unit: “g” },
+{ name: “冷凍藍莓”, per100: { cal: 57, p: 0.7, c: 14, f: 0.3, fiber: 2.4 }, unit: “g” },
+{ name: “花椰菜”, per100: { cal: 34, p: 2.8, c: 5, f: 0.4, fiber: 2.5 }, unit: “g” },
+{ name: “燕麥”, per100: { cal: 389, p: 17, c: 66, f: 7, fiber: 10.6 }, unit: “g” },
+{ name: “橄欖油”, per100: { cal: 884, p: 0, c: 0, f: 100, fiber: 0 }, unit: “g” },
+{ name: “香蕉”, per100: { cal: 89, p: 1.1, c: 23, f: 0.3, fiber: 2.6 }, unit: “g” },
+];
+
+const MOTIVATIONAL_MSGS = [
+“🔥 戰士，今天是你超越昨天自己的機會！數據不說謊，努力不會背叛你！”,
+“⚡ 引擎啟動！每一克肌肉都是你意志力的結晶，今天繼續刻！”,
+“💪 科學 + 汗水 = 無敵體態！數據在這裡，行動在你！”,
+“🚀 增肌減脂不是偶然，是每天精準計算的結果！Let’s GO！”,
+“🎯 今天的訓練是明天成績單的投資！數據教練陪你衝！”,
+];
+
+// ─── UTILS ───────────────────────────────────────────────────────────────────
+const today = () => new Date().toISOString().split(“T”)[0];
+const getMotivation = () => MOTIVATIONAL_MSGS[Math.floor(Math.random() * MOTIVATIONAL_MSGS.length)];
+
+const calcLBM = (weight, fatPct) => +(weight * (1 - fatPct / 100)).toFixed(2);
+const calcTDEE = (bmr, activity) => +(bmr * activity).toFixed(0);
+const calcTargetCal = (tdee) => +(tdee * 0.85).toFixed(0);
+const calcMacros = (weight, targetCal) => {
+const protein = +(weight * 2.0).toFixed(1);
+const proteinCal = protein * 4;
+const fatCal = targetCal * 0.22;
+const fat = +(fatCal / 9).toFixed(1);
+const carbCal = targetCal - proteinCal - fatCal;
+const carb = +(carbCal / 4).toFixed(1);
+return { protein, fat, carb };
+};
+
+// ─── STORAGE ──────────────────────────────────────────────────────────────────
+const load = (key, def) => {
+try { const v = localStorage.getItem(key); return v ? JSON.parse(v) : def; } catch { return def; }
+};
+const save = (key, val) => {
+try { localStorage.setItem(key, JSON.stringify(val)); } catch {}
+};
+
+// ─── COMPONENTS ───────────────────────────────────────────────────────────────
+
+function StatCard({ label, value, unit, sub, color = “#00f5d4”, glow }) {
+return (
+<div style={{
+background: “linear-gradient(135deg, #0d1117 0%, #161b22 100%)”,
+border: `1px solid ${color}33`,
+borderRadius: 12,
+padding: “12px 14px”,
+position: “relative”,
+overflow: “hidden”,
+boxShadow: glow ? `0 0 18px ${color}44` : “none”,
+}}>
+<div style={{ position: “absolute”, top: 0, left: 0, width: 3, height: “100%”, background: color, borderRadius: “3px 0 0 3px” }} />
+<div style={{ fontSize: 10, color: “#8b949e”, letterSpacing: 1.5, textTransform: “uppercase”, marginBottom: 4 }}>{label}</div>
+<div style={{ fontSize: 22, fontWeight: 700, color, fontFamily: “‘Orbitron’, monospace”, lineHeight: 1 }}>
+{value ?? “—”}<span style={{ fontSize: 11, color: “#8b949e”, marginLeft: 3 }}>{unit}</span>
+</div>
+{sub && <div style={{ fontSize: 10, color: “#6e7681”, marginTop: 4 }}>{sub}</div>}
+</div>
+);
+}
+
+function SectionHeader({ icon, title, accent = “#00f5d4” }) {
+return (
+<div style={{ display: “flex”, alignItems: “center”, gap: 8, margin: “20px 0 12px” }}>
+<span style={{ fontSize: 18 }}>{icon}</span>
+<span style={{
+fontSize: 13, fontWeight: 700, letterSpacing: 2, textTransform: “uppercase”,
+color: accent, fontFamily: “‘Orbitron’, monospace”
+}}>{title}</span>
+<div style={{ flex: 1, height: 1, background: `linear-gradient(to right, ${accent}55, transparent)` }} />
+</div>
+);
+}
+
+function InputRow({ label, value, onChange, type = “number”, step, min, max, suffix }) {
+return (
+<div style={{ marginBottom: 10 }}>
+<label style={{ display: “block”, fontSize: 11, color: “#8b949e”, marginBottom: 4, letterSpacing: 1 }}>{label}</label>
+<div style={{ display: “flex”, alignItems: “center”, gap: 6 }}>
+<input
+type={type} value={value} onChange={e => onChange(e.target.value)}
+step={step} min={min} max={max}
+style={{
+flex: 1, background: “#0d1117”, border: “1px solid #30363d”, borderRadius: 8,
+color: “#e6edf3”, padding: “9px 12px”, fontSize: 15, outline: “none”,
+fontFamily: “‘Orbitron’, monospace”,
+}}
+/>
+{suffix && <span style={{ fontSize: 12, color: “#8b949e”, minWidth: 32 }}>{suffix}</span>}
+</div>
+</div>
+);
+}
+
+function MacroBar({ label, current, target, color }) {
+const pct = target > 0 ? Math.min(100, (current / target) * 100) : 0;
+return (
+<div style={{ marginBottom: 8 }}>
+<div style={{ display: “flex”, justifyContent: “space-between”, fontSize: 11, color: “#8b949e”, marginBottom: 3 }}>
+<span>{label}</span>
+<span style={{ color }}>{current.toFixed(1)} / {target.toFixed(1)} g</span>
+</div>
+<div style={{ height: 6, background: “#21262d”, borderRadius: 4, overflow: “hidden” }}>
+<div style={{ height: “100%”, width: `${pct}%`, background: color, borderRadius: 4, transition: “width 0.4s ease” }} />
+</div>
+</div>
+);
+}
+
+// ─── TABS ─────────────────────────────────────────────────────────────────────
+const TABS = [
+{ id: “body”, label: “體態”, icon: “🧬” },
+{ id: “nutrition”, label: “飲食”, icon: “🍱” },
+{ id: “meal”, label: “配餐”, icon: “🤖” },
+{ id: “chart”, label: “趨勢”, icon: “📊” },
+];
+
+// ─── MAIN APP ─────────────────────────────────────────────────────────────────
+export default function App() {
+const [tab, setTab] = useState(“body”);
+const [motivation] = useState(getMotivation);
+const [userName, setUserName] = useState(() => load(“userName”, “戰士”));
+const [editName, setEditName] = useState(false);
+
+// Body data
+const [bodyLog, setBodyLog] = useState(() => load(“bodyLog”, {}));
+const [bodyForm, setBodyForm] = useState(() => {
+const t = today();
+return load(“bodyLog”, {})[t] || { weight: “”, fatPct: “”, smm: “”, bmr: “” };
+});
+const [activityIdx, setActivityIdx] = useState(() => load(“activityIdx”, 0));
+
+// Nutrition log
+const [nutritionLog, setNutritionLog] = useState(() => load(“nutritionLog”, {}));
+const [foodEntries, setFoodEntries] = useState(() => {
+const t = today();
+return load(“nutritionLog”, {})[t]?.entries || [];
+});
+const [foodSearch, setFoodSearch] = useState(””);
+const [customFood, setCustomFood] = useState({ name: “”, cal: “”, p: “”, c: “”, f: “”, g: “” });
+const [mealPlan, setMealPlan] = useState(null);
+const [chartMetric, setChartMetric] = useState(“weight”);
+const [chartView, setChartView] = useState(“all”);
+
+// Persist
+useEffect(() => { save(“bodyLog”, bodyLog); }, [bodyLog]);
+useEffect(() => { save(“activityIdx”, activityIdx); }, [activityIdx]);
+useEffect(() => {
+const t = today();
+const updated = { …nutritionLog, [t]: { entries: foodEntries } };
+setNutritionLog(updated);
+save(“nutritionLog”, updated);
+}, [foodEntries]);
+
+// Calculated
+const w = parseFloat(bodyForm.weight) || 0;
+const fp = parseFloat(bodyForm.fatPct) || 0;
+const bmr = parseFloat(bodyForm.bmr) || 0;
+const lbm = w > 0 && fp > 0 ? calcLBM(w, fp) : null;
+const tdee = bmr > 0 ? calcTDEE(bmr, ACTIVITY_OPTIONS[activityIdx].value) : null;
+const targetCal = tdee ? calcTargetCal(tdee) : null;
+const macros = w > 0 && targetCal ? calcMacros(w, targetCal) : null;
+
+// Today totals
+const todayTotals = foodEntries.reduce(
+(acc, e) => ({ cal: acc.cal + e.cal, p: acc.p + e.p, c: acc.c + e.c, f: acc.f + e.f }),
+{ cal: 0, p: 0, c: 0, f: 0 }
+);
+
+const saveBodyData = () => {
+const t = today();
+const entry = { …bodyForm, lbm, date: t };
+setBodyLog(prev => ({ …prev, [t]: entry }));
+alert(“✅ 體態數據已儲存！”);
+};
+
+const addFoodFromDB = (food, grams) => {
+const g = parseFloat(grams) || 100;
+const ratio = g / 100;
+setFoodEntries(prev => […prev, {
+id: Date.now(), name: food.name, grams: g,
+cal: +(food.per100.cal * ratio).toFixed(1),
+p: +(food.per100.p * ratio).toFixed(1),
+c: +(food.per100.c * ratio).toFixed(1),
+f: +(food.per100.f * ratio).toFixed(1),
+}]);
+setFoodSearch(””);
+};
+
+const addCustomFood = () => {
+const g = parseFloat(customFood.g) || 100;
+if (!customFood.name) return;
+setFoodEntries(prev => […prev, {
+id: Date.now(), name: customFood.name, grams: g,
+cal: parseFloat(customFood.cal) || 0,
+p: parseFloat(customFood.p) || 0,
+c: parseFloat(customFood.c) || 0,
+f: parseFloat(customFood.f) || 0,
+}]);
+setCustomFood({ name: “”, cal: “”, p: “”, c: “”, f: “”, g: “” });
+};
+
+const generateMealPlan = () => {
+if (!macros) { alert(“請先輸入體重與BMR！”); return; }
+const remaining = {
+cal: targetCal - todayTotals.cal,
+p: macros.protein - todayTotals.p,
+c: macros.carb - todayTotals.c,
+f: macros.fat - todayTotals.f,
+};
+if (remaining.cal < 100) { setMealPlan({ done: true }); return; }
+
+```
+// Simple greedy allocation
+const plan = [];
+let rp = Math.max(0, remaining.p);
+let rc = Math.max(0, remaining.c);
+let rf = Math.max(0, remaining.f);
+
+// Protein source
+const chicken = FOOD_DB.find(f => f.name === "舒肥雞胸肉");
+const chickenG = Math.min(300, Math.round((rp * 0.6) / chicken.per100.p * 100));
+if (chickenG > 20) {
+  const r = chickenG / 100;
+  plan.push({ name: chicken.name, grams: chickenG, p: +(chicken.per100.p * r).toFixed(1), c: +(chicken.per100.c * r).toFixed(1), f: +(chicken.per100.f * r).toFixed(1), cal: +(chicken.per100.cal * r).toFixed(0) });
+  rp -= chicken.per100.p * r; rc -= chicken.per100.c * r;
+}
+
+// Carb source
+const rice = FOOD_DB.find(f => f.name === "白飯");
+const riceG = Math.min(400, Math.round((rc * 0.8) / rice.per100.c * 100));
+if (riceG > 20) {
+  const r = riceG / 100;
+  plan.push({ name: rice.name, grams: riceG, p: +(rice.per100.p * r).toFixed(1), c: +(rice.per100.c * r).toFixed(1), f: +(rice.per100.f * r).toFixed(1), cal: +(rice.per100.cal * r).toFixed(0) });
+  rc -= rice.per100.c * r;
+}
+
+// Veggie fiber
+const broccoli = FOOD_DB.find(f => f.name === "花椰菜");
+plan.push({ name: broccoli.name, grams: 150, p: +(broccoli.per100.p * 1.5).toFixed(1), c: +(broccoli.per100.c * 1.5).toFixed(1), f: +(broccoli.per100.f * 1.5).toFixed(1), cal: +(broccoli.per100.cal * 1.5).toFixed(0) });
+
+// Fat / protein supplement
+if (rp > 10) {
+  const whey = FOOD_DB.find(f => f.name === "乳清蛋白");
+  const wheyG = Math.min(60, Math.round(rp / whey.per100.p * 100));
+  if (wheyG > 10) {
+    const r = wheyG / 100;
+    plan.push({ name: whey.name, grams: wheyG, p: +(whey.per100.p * r).toFixed(1), c: +(whey.per100.c * r).toFixed(1), f: +(whey.per100.f * r).toFixed(1), cal: +(whey.per100.cal * r).toFixed(0) });
+  }
+}
+
+// Berry
+const berry = FOOD_DB.find(f => f.name === "冷凍藍莓");
+plan.push({ name: berry.name, grams: 80, p: +(berry.per100.p * 0.8).toFixed(1), c: +(berry.per100.c * 0.8).toFixed(1), f: +(berry.per100.f * 0.8).toFixed(1), cal: +(berry.per100.cal * 0.8).toFixed(0) });
+
+setMealPlan({ plan, remaining });
+```
+
+};
+
+// Chart data
+const chartData = Object.entries(bodyLog)
+.sort(([a], [b]) => a.localeCompare(b))
+.map(([date, d]) => ({
+date: date.slice(5),
+weight: parseFloat(d.weight) || null,
+fatPct: parseFloat(d.fatPct) || null,
+smm: parseFloat(d.smm) || null,
+lbm: d.lbm,
+}));
+
+const filteredChart = chartView === “7d” ? chartData.slice(-7)
+: chartView === “30d” ? chartData.slice(-30) : chartData;
+
+const METRIC_CONFIG = {
+weight: { key: “weight”, label: “體重 (kg)”, color: “#00f5d4” },
+fatPct: { key: “fatPct”, label: “體脂率 (%)”, color: “#ff6b6b” },
+smm: { key: “smm”, label: “骨骼肌 (kg)”, color: “#ffd166” },
+lbm: { key: “lbm”, label: “除脂體重 (kg)”, color: “#a8dadc” },
+};
+
+// ─── RENDER ───────────────────────────────────────────────────────────────
+return (
+<div style={{
+minHeight: “100vh”, background: “#010409”,
+fontFamily: “‘Rajdhani’, ‘Noto Sans TC’, sans-serif”,
+color: “#e6edf3”, paddingBottom: 80,
+}}>
+{/* Google Fonts */}
+<style>{`@import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=Rajdhani:wght@400;500;600;700&family=Noto+Sans+TC:wght@400;500;700&display=swap'); * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; } input:focus { border-color: #00f5d4 !important; box-shadow: 0 0 0 2px #00f5d422; } select:focus { border-color: #00f5d4 !important; } ::-webkit-scrollbar { width: 4px; } ::-webkit-scrollbar-track { background: #010409; } ::-webkit-scrollbar-thumb { background: #30363d; border-radius: 2px; } @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.6} } @keyframes slideIn { from{transform:translateY(20px);opacity:0} to{transform:translateY(0);opacity:1} } .card-in { animation: slideIn 0.35s ease forwards; }`}</style>
+
+```
+  {/* HEADER */}
+  <div style={{
+    background: "linear-gradient(180deg, #0d1117 0%, #010409 100%)",
+    borderBottom: "1px solid #21262d",
+    padding: "16px 16px 12px",
+    position: "sticky", top: 0, zIndex: 100,
+  }}>
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 8 }}>
+      <div>
+        <div style={{ fontSize: 9, letterSpacing: 3, color: "#00f5d4", textTransform: "uppercase", fontFamily: "'Orbitron', monospace" }}>
+          365-DAY SCI-FIT MONITOR
+        </div>
+        <div style={{ fontSize: 16, fontWeight: 700, fontFamily: "'Orbitron', monospace", background: "linear-gradient(90deg, #00f5d4, #a8dadc)", WebkitBackgroundClip: "text", WebkitTextFillColor: "transparent" }}>
+          增肌減脂監測站
+        </div>
+      </div>
+      <div style={{ textAlign: "right" }}>
+        {editName ? (
+          <input value={userName} onChange={e => setUserName(e.target.value)}
+            onBlur={() => { setEditName(false); save("userName", userName); }}
+            autoFocus
+            style={{ background: "#0d1117", border: "1px solid #00f5d4", borderRadius: 6, color: "#00f5d4", padding: "4px 8px", fontSize: 14, width: 90, fontFamily: "'Orbitron', monospace", outline: "none" }} />
+        ) : (
+          <div onClick={() => setEditName(true)} style={{ cursor: "pointer", fontSize: 13, fontWeight: 700, color: "#00f5d4", fontFamily: "'Orbitron', monospace" }}>
+            {userName} ✏️
+          </div>
+        )}
+        <div style={{ fontSize: 10, color: "#8b949e" }}>{today()}</div>
+      </div>
+    </div>
+    {/* Motivation Banner */}
+    <div style={{
+      background: "linear-gradient(135deg, #0d2b1f, #0d1117)",
+      border: "1px solid #00f5d433",
+      borderRadius: 8, padding: "8px 12px",
+      fontSize: 12, color: "#a8dadc", lineHeight: 1.5,
+    }}>
+      {motivation.replace("戰士", userName)}
+    </div>
+  </div>
+
+  {/* CONTENT */}
+  <div style={{ padding: "0 14px", maxWidth: 480, margin: "0 auto" }}>
+
+    {/* ── TAB: BODY ── */}
+    {tab === "body" && (
+      <div className="card-in">
+        <SectionHeader icon="🧬" title="InBody 體態紀錄" />
+
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 14 }}>
+          <StatCard label="除脂體重" value={lbm} unit="kg" color="#00f5d4" glow />
+          <StatCard label="TDEE" value={tdee} unit="kcal" color="#ffd166" />
+          <StatCard label="目標熱量" value={targetCal} unit="kcal" color="#ff6b6b" sub="TDEE × 0.85" />
+          <StatCard label="蛋白質目標" value={macros?.protein} unit="g/day" color="#a8dadc" />
+        </div>
+
+        <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, padding: 14 }}>
+          <InputRow label="體重 (kg)" value={bodyForm.weight} onChange={v => setBodyForm(p => ({ ...p, weight: v }))} step="0.1" min="30" max="200" suffix="kg" />
+          <InputRow label="體脂率 (%)" value={bodyForm.fatPct} onChange={v => setBodyForm(p => ({ ...p, fatPct: v }))} step="0.1" min="3" max="60" suffix="%" />
+          <InputRow label="骨骼肌重 SMM (kg)" value={bodyForm.smm} onChange={v => setBodyForm(p => ({ ...p, smm: v }))} step="0.1" suffix="kg" />
+          <InputRow label="基礎代謝率 BMR (kcal)" value={bodyForm.bmr} onChange={v => setBodyForm(p => ({ ...p, bmr: v }))} step="1" suffix="kcal" />
+
+          <div style={{ marginBottom: 10 }}>
+            <label style={{ display: "block", fontSize: 11, color: "#8b949e", marginBottom: 4, letterSpacing: 1 }}>活動係數</label>
+            <select value={activityIdx} onChange={e => setActivityIdx(Number(e.target.value))}
+              style={{ width: "100%", background: "#0d1117", border: "1px solid #30363d", borderRadius: 8, color: "#e6edf3", padding: "9px 12px", fontSize: 13, outline: "none" }}>
+              {ACTIVITY_OPTIONS.map((o, i) => (
+                <option key={i} value={i}>{o.label} (×{o.value})</option>
+              ))}
+            </select>
+          </div>
+
+          {macros && (
+            <div style={{ background: "#010409", borderRadius: 8, padding: 12, marginBottom: 12, border: "1px solid #21262d" }}>
+              <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 8, letterSpacing: 1 }}>三大營養素目標</div>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 6 }}>
+                {[
+                  { label: "蛋白質", val: macros.protein, unit: "g", color: "#00f5d4" },
+                  { label: "碳水", val: macros.carb, unit: "g", color: "#ffd166" },
+                  { label: "脂肪", val: macros.fat, unit: "g", color: "#ff6b6b" },
+                ].map(m => (
+                  <div key={m.label} style={{ textAlign: "center", padding: "8px 4px", background: "#0d1117", borderRadius: 8, border: `1px solid ${m.color}33` }}>
+                    <div style={{ fontSize: 16, fontWeight: 700, color: m.color, fontFamily: "'Orbitron', monospace" }}>{m.val}</div>
+                    <div style={{ fontSize: 10, color: "#8b949e" }}>{m.label} {m.unit}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <button onClick={saveBodyData} style={{
+            width: "100%", padding: "13px", borderRadius: 10,
+            background: "linear-gradient(135deg, #00f5d4, #00b4a0)",
+            border: "none", color: "#010409", fontSize: 15, fontWeight: 700,
+            cursor: "pointer", fontFamily: "'Orbitron', monospace", letterSpacing: 1,
+          }}>
+            💾 儲存今日數據
+          </button>
+        </div>
+
+        {/* History */}
+        {Object.keys(bodyLog).length > 0 && (
+          <>
+            <SectionHeader icon="📋" title="歷史紀錄" accent="#ffd166" />
+            <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+              {Object.entries(bodyLog).sort(([a], [b]) => b.localeCompare(a)).slice(0, 7).map(([date, d]) => (
+                <div key={date} style={{
+                  background: "#0d1117", border: "1px solid #21262d", borderRadius: 8,
+                  padding: "10px 12px", display: "flex", justifyContent: "space-between", alignItems: "center"
+                }}>
+                  <span style={{ fontSize: 12, color: "#8b949e" }}>{date}</span>
+                  <div style={{ display: "flex", gap: 12 }}>
+                    {d.weight && <span style={{ fontSize: 13, color: "#00f5d4", fontFamily: "'Orbitron', monospace" }}>{d.weight}kg</span>}
+                    {d.fatPct && <span style={{ fontSize: 13, color: "#ff6b6b", fontFamily: "'Orbitron', monospace" }}>{d.fatPct}%</span>}
+                    {d.smm && <span style={{ fontSize: 13, color: "#ffd166", fontFamily: "'Orbitron', monospace" }}>{d.smm}kg</span>}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+      </div>
+    )}
+
+    {/* ── TAB: NUTRITION ── */}
+    {tab === "nutrition" && (
+      <div className="card-in">
+        <SectionHeader icon="🍱" title="今日飲食紀錄" />
+
+        {/* Today summary */}
+        <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, padding: 14, marginBottom: 14 }}>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", marginBottom: 10 }}>
+            <span style={{ fontSize: 13, color: "#8b949e" }}>今日攝取</span>
+            <span style={{ fontSize: 20, fontWeight: 700, fontFamily: "'Orbitron', monospace", color: todayTotals.cal > (targetCal || 9999) ? "#ff6b6b" : "#00f5d4" }}>
+              {todayTotals.cal.toFixed(0)} <span style={{ fontSize: 12, color: "#8b949e" }}>/ {targetCal || "—"} kcal</span>
+            </span>
+          </div>
+          {macros && <>
+            <MacroBar label="蛋白質" current={todayTotals.p} target={macros.protein} color="#00f5d4" />
+            <MacroBar label="碳水" current={todayTotals.c} target={macros.carb} color="#ffd166" />
+            <MacroBar label="脂肪" current={todayTotals.f} target={macros.fat} color="#ff6b6b" />
+          </>}
+        </div>
+
+        {/* Search DB */}
+        <SectionHeader icon="🔍" title="食材資料庫" accent="#ffd166" />
+        <input
+          placeholder="搜尋食材..."
+          value={foodSearch}
+          onChange={e => setFoodSearch(e.target.value)}
+          style={{
+            width: "100%", background: "#0d1117", border: "1px solid #30363d",
+            borderRadius: 8, color: "#e6edf3", padding: "10px 12px", fontSize: 14,
+            outline: "none", marginBottom: 8
+          }}
+        />
+        {foodSearch && (
+          <div style={{ border: "1px solid #21262d", borderRadius: 8, overflow: "hidden", marginBottom: 12 }}>
+            {FOOD_DB.filter(f => f.name.includes(foodSearch)).map(food => (
+              <FoodSearchRow key={food.name} food={food} onAdd={addFoodFromDB} />
+            ))}
+          </div>
+        )}
+
+        {/* Custom food */}
+        <SectionHeader icon="✏️" title="手動新增" accent="#a8dadc" />
+        <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, padding: 12, marginBottom: 14 }}>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+            <div style={{ gridColumn: "1/-1" }}>
+              <InputRow label="食物名稱" value={customFood.name} onChange={v => setCustomFood(p => ({ ...p, name: v }))} type="text" />
+            </div>
+            <InputRow label="克數 (g)" value={customFood.g} onChange={v => setCustomFood(p => ({ ...p, g: v }))} suffix="g" />
+            <InputRow label="熱量 (kcal)" value={customFood.cal} onChange={v => setCustomFood(p => ({ ...p, cal: v }))} suffix="cal" />
+            <InputRow label="蛋白質 (g)" value={customFood.p} onChange={v => setCustomFood(p => ({ ...p, p: v }))} suffix="P" />
+            <InputRow label="碳水 (g)" value={customFood.c} onChange={v => setCustomFood(p => ({ ...p, c: v }))} suffix="C" />
+            <InputRow label="脂肪 (g)" value={customFood.f} onChange={v => setCustomFood(p => ({ ...p, f: v }))} suffix="F" />
+          </div>
+          <button onClick={addCustomFood} style={{
+            width: "100%", padding: "11px", borderRadius: 8,
+            background: "#21262d", border: "1px solid #30363d",
+            color: "#a8dadc", fontSize: 14, fontWeight: 600, cursor: "pointer"
+          }}>+ 新增食物</button>
+        </div>
+
+        {/* Entry list */}
+        {foodEntries.length > 0 && (
+          <>
+            <SectionHeader icon="📝" title="今日清單" accent="#00f5d4" />
+            {foodEntries.map(e => (
+              <div key={e.id} style={{
+                background: "#0d1117", border: "1px solid #21262d", borderRadius: 8,
+                padding: "9px 12px", marginBottom: 6,
+                display: "flex", justifyContent: "space-between", alignItems: "center"
+              }}>
+                <div>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>{e.name}</div>
+                  <div style={{ fontSize: 11, color: "#8b949e" }}>{e.grams}g · P:{e.p} C:{e.c} F:{e.f}</div>
+                </div>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: 14, fontWeight: 700, color: "#ffd166", fontFamily: "'Orbitron', monospace" }}>{e.cal}</span>
+                  <button onClick={() => setFoodEntries(prev => prev.filter(x => x.id !== e.id))}
+                    style={{ background: "none", border: "none", color: "#ff6b6b", fontSize: 16, cursor: "pointer", padding: "2px 4px" }}>✕</button>
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+    )}
+
+    {/* ── TAB: MEAL PLAN ── */}
+    {tab === "meal" && (
+      <div className="card-in">
+        <SectionHeader icon="🤖" title="AI 智慧配餐" />
+
+        <div style={{
+          background: "linear-gradient(135deg, #0d2b1f, #0d1117)",
+          border: "1px solid #00f5d433", borderRadius: 12, padding: 16, marginBottom: 16, textAlign: "center"
+        }}>
+          <div style={{ fontSize: 13, color: "#a8dadc", marginBottom: 4 }}>根據你的剩餘配額自動規劃今日食材</div>
+          <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 14 }}>
+            剩餘: {targetCal ? Math.max(0, targetCal - todayTotals.cal).toFixed(0) : "—"} kcal ·
+            P: {macros ? Math.max(0, macros.protein - todayTotals.p).toFixed(1) : "—"}g
+          </div>
+          <button onClick={generateMealPlan} style={{
+            padding: "14px 32px", borderRadius: 10,
+            background: "linear-gradient(135deg, #00f5d4, #00b4a0)",
+            border: "none", color: "#010409", fontSize: 15, fontWeight: 700,
+            cursor: "pointer", fontFamily: "'Orbitron', monospace", letterSpacing: 1,
+            boxShadow: "0 0 24px #00f5d455"
+          }}>
+            ⚡ 規劃今日餐點
+          </button>
+        </div>
+
+        {mealPlan?.done && (
+          <div style={{ background: "#0d2b1f", border: "1px solid #00f5d433", borderRadius: 12, padding: 16, textAlign: "center" }}>
+            <div style={{ fontSize: 32, marginBottom: 8 }}>🎯</div>
+            <div style={{ fontSize: 16, fontWeight: 700, color: "#00f5d4" }}>今日配額已達成！</div>
+            <div style={{ fontSize: 13, color: "#8b949e", marginTop: 4 }}>繼續保持！你今天做到了！</div>
+          </div>
+        )}
+
+        {mealPlan?.plan && (
+          <div className="card-in">
+            <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, overflow: "hidden" }}>
+              <div style={{ padding: "12px 14px", background: "#21262d", display: "flex", justifyContent: "space-between" }}>
+                <span style={{ fontSize: 12, color: "#8b949e", fontWeight: 600 }}>建議食材</span>
+                <span style={{ fontSize: 12, color: "#8b949e" }}>P / C / F / kcal</span>
+              </div>
+              {mealPlan.plan.map((item, i) => (
+                <div key={i} style={{
+                  padding: "11px 14px", borderBottom: "1px solid #21262d",
+                  display: "flex", justifyContent: "space-between", alignItems: "center"
+                }}>
+                  <div>
+                    <div style={{ fontSize: 14, fontWeight: 600 }}>{item.name}</div>
+                    <div style={{ fontSize: 11, color: "#8b949e" }}>{item.grams}g</div>
+                  </div>
+                  <div style={{ fontSize: 12, color: "#8b949e", textAlign: "right", fontFamily: "'Orbitron', monospace" }}>
+                    <span style={{ color: "#00f5d4" }}>{item.p}</span>/
+                    <span style={{ color: "#ffd166" }}>{item.c}</span>/
+                    <span style={{ color: "#ff6b6b" }}>{item.f}</span> ·
+                    <span style={{ color: "#a8dadc", marginLeft: 4 }}>{item.cal}</span>
+                  </div>
+                </div>
+              ))}
+              {/* Totals */}
+              <div style={{ padding: "12px 14px", background: "#161b22" }}>
+                <div style={{ display: "flex", justifyContent: "space-between" }}>
+                  <span style={{ fontSize: 13, fontWeight: 700 }}>合計</span>
+                  <span style={{ fontSize: 13, fontFamily: "'Orbitron', monospace" }}>
+                    <span style={{ color: "#00f5d4" }}>{mealPlan.plan.reduce((a, x) => a + x.p, 0).toFixed(1)}</span>/
+                    <span style={{ color: "#ffd166" }}>{mealPlan.plan.reduce((a, x) => a + x.c, 0).toFixed(1)}</span>/
+                    <span style={{ color: "#ff6b6b" }}>{mealPlan.plan.reduce((a, x) => a + x.f, 0).toFixed(1)}</span> ·
+                    <span style={{ color: "#a8dadc", marginLeft: 4 }}>{mealPlan.plan.reduce((a, x) => a + x.cal, 0).toFixed(0)}</span>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button onClick={() => {
+              mealPlan.plan.forEach(item => {
+                setFoodEntries(prev => [...prev, { id: Date.now() + Math.random(), name: item.name, grams: item.grams, cal: item.cal, p: item.p, c: item.c, f: item.f }]);
+              });
+              setMealPlan(null);
+              setTab("nutrition");
+            }} style={{
+              width: "100%", padding: "12px", borderRadius: 10, marginTop: 12,
+              background: "#21262d", border: "1px solid #30363d",
+              color: "#00f5d4", fontSize: 14, fontWeight: 700, cursor: "pointer"
+            }}>
+              ✅ 加入今日飲食紀錄
+            </button>
+          </div>
+        )}
+
+        {/* Food DB reference */}
+        <SectionHeader icon="📦" title="食材庫存參考" accent="#ffd166" />
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 6 }}>
+          {FOOD_DB.map(f => (
+            <div key={f.name} style={{
+              background: "#0d1117", border: "1px solid #21262d", borderRadius: 8, padding: "10px 10px"
+            }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 4 }}>{f.name}</div>
+              <div style={{ fontSize: 10, color: "#8b949e" }}>per 100g</div>
+              <div style={{ fontSize: 11, marginTop: 2 }}>
+                <span style={{ color: "#00f5d4" }}>P {f.per100.p}</span> ·
+                <span style={{ color: "#ffd166" }}> C {f.per100.c}</span> ·
+                <span style={{ color: "#ff6b6b" }}> F {f.per100.f}</span>
+              </div>
+              <div style={{ fontSize: 10, color: "#8b949e", marginTop: 1 }}>{f.per100.cal} kcal</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    )}
+
+    {/* ── TAB: CHART ── */}
+    {tab === "chart" && (
+      <div className="card-in">
+        <SectionHeader icon="📊" title="趨勢分析圖" />
+
+        {chartData.length < 2 ? (
+          <div style={{
+            background: "#0d1117", border: "1px solid #21262d", borderRadius: 12,
+            padding: 32, textAlign: "center"
+          }}>
+            <div style={{ fontSize: 40, marginBottom: 12 }}>📈</div>
+            <div style={{ fontSize: 14, color: "#8b949e" }}>記錄至少 2 天的數據後<br />趨勢圖表將在此顯示</div>
+          </div>
+        ) : (
+          <>
+            {/* Metric selector */}
+            <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+              {Object.entries(METRIC_CONFIG).map(([key, cfg]) => (
+                <button key={key} onClick={() => setChartMetric(key)}
+                  style={{
+                    padding: "7px 12px", borderRadius: 20, fontSize: 12, fontWeight: 600,
+                    border: `1px solid ${chartMetric === key ? cfg.color : "#30363d"}`,
+                    background: chartMetric === key ? `${cfg.color}22` : "#0d1117",
+                    color: chartMetric === key ? cfg.color : "#8b949e",
+                    cursor: "pointer"
+                  }}>{cfg.label}</button>
+              ))}
+            </div>
+
+            {/* Range selector */}
+            <div style={{ display: "flex", gap: 6, marginBottom: 16 }}>
+              {[["all", "全部"], ["30d", "30天"], ["7d", "7天"]].map(([v, l]) => (
+                <button key={v} onClick={() => setChartView(v)}
+                  style={{
+                    padding: "6px 12px", borderRadius: 16, fontSize: 11,
+                    border: `1px solid ${chartView === v ? "#ffd166" : "#30363d"}`,
+                    background: chartView === v ? "#ffd16622" : "#0d1117",
+                    color: chartView === v ? "#ffd166" : "#8b949e",
+                    cursor: "pointer"
+                  }}>{l}</button>
+              ))}
+            </div>
+
+            <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, padding: "16px 8px 8px" }}>
+              <ResponsiveContainer width="100%" height={240}>
+                <LineChart data={filteredChart} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#21262d" />
+                  <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#8b949e" }} />
+                  <YAxis tick={{ fontSize: 10, fill: "#8b949e" }} domain={["auto", "auto"]} />
+                  <Tooltip
+                    contentStyle={{ background: "#161b22", border: "1px solid #30363d", borderRadius: 8, fontSize: 12 }}
+                    labelStyle={{ color: "#8b949e" }}
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey={METRIC_CONFIG[chartMetric].key}
+                    stroke={METRIC_CONFIG[chartMetric].color}
+                    strokeWidth={2}
+                    dot={{ fill: METRIC_CONFIG[chartMetric].color, r: 3 }}
+                    connectNulls
+                    name={METRIC_CONFIG[chartMetric].label}
+                  />
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            {/* Multi-line comparison */}
+            <SectionHeader icon="🔬" title="多維度比較" accent="#a8dadc" />
+            <div style={{ background: "#0d1117", border: "1px solid #21262d", borderRadius: 12, padding: "16px 8px 8px" }}>
+              <ResponsiveContainer width="100%" height={220}>
+                <LineChart data={filteredChart} margin={{ top: 5, right: 10, left: -20, bottom: 5 }}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#21262d" />
+                  <XAxis dataKey="date" tick={{ fontSize: 9, fill: "#8b949e" }} />
+                  <YAxis tick={{ fontSize: 9, fill: "#8b949e" }} />
+                  <Tooltip
+                    contentStyle={{ background: "#161b22", border: "1px solid #30363d", borderRadius: 8, fontSize: 11 }}
+                  />
+                  <Legend wrapperStyle={{ fontSize: 11, paddingTop: 8 }} />
+                  {Object.entries(METRIC_CONFIG).map(([key, cfg]) => (
+                    <Line key={key} type="monotone" dataKey={cfg.key} stroke={cfg.color}
+                      strokeWidth={1.5} dot={false} connectNulls name={cfg.label} />
+                  ))}
+                </LineChart>
+              </ResponsiveContainer>
+            </div>
+
+            {/* Stats summary */}
+            <SectionHeader icon="🏆" title="進度摘要" accent="#ffd166" />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
+              {(() => {
+                const first = chartData[0];
+                const last = chartData[chartData.length - 1];
+                const days = chartData.length;
+                const wDiff = last.weight && first.weight ? (last.weight - first.weight).toFixed(1) : null;
+                const fDiff = last.fatPct && first.fatPct ? (last.fatPct - first.fatPct).toFixed(1) : null;
+                const sDiff = last.smm && first.smm ? (last.smm - first.smm).toFixed(1) : null;
+                return [
+                  { label: "記錄天數", value: days, unit: "天", color: "#a8dadc" },
+                  { label: "體重變化", value: wDiff !== null ? (wDiff > 0 ? `+${wDiff}` : wDiff) : null, unit: "kg", color: wDiff > 0 ? "#ff6b6b" : "#00f5d4" },
+                  { label: "體脂變化", value: fDiff !== null ? (fDiff > 0 ? `+${fDiff}` : fDiff) : null, unit: "%", color: fDiff > 0 ? "#ff6b6b" : "#00f5d4" },
+                  { label: "肌肉變化", value: sDiff !== null ? (sDiff > 0 ? `+${sDiff}` : sDiff) : null, unit: "kg", color: sDiff >= 0 ? "#ffd166" : "#ff6b6b" },
+                ];
+              })().map(s => <StatCard key={s.label} {...s} />)}
+            </div>
+          </>
+        )}
+      </div>
+    )}
+  </div>
+
+  {/* BOTTOM NAV */}
+  <div style={{
+    position: "fixed", bottom: 0, left: 0, right: 0, zIndex: 100,
+    background: "linear-gradient(180deg, #010409 0%, #0d1117 100%)",
+    borderTop: "1px solid #21262d",
+    display: "flex", justifyContent: "space-around",
+    padding: "8px 0 max(8px, env(safe-area-inset-bottom))",
+  }}>
+    {TABS.map(t => (
+      <button key={t.id} onClick={() => setTab(t.id)}
+        style={{
+          flex: 1, display: "flex", flexDirection: "column", alignItems: "center",
+          gap: 3, padding: "6px 4px", background: "none", border: "none",
+          cursor: "pointer",
+        }}>
+        <span style={{ fontSize: 20 }}>{t.icon}</span>
+        <span style={{
+          fontSize: 10, fontWeight: tab === t.id ? 700 : 400,
+          color: tab === t.id ? "#00f5d4" : "#8b949e",
+          letterSpacing: 0.5
+        }}>{t.label}</span>
+        {tab === t.id && (
+          <div style={{ width: 20, height: 2, background: "#00f5d4", borderRadius: 1, marginTop: 1 }} />
+        )}
+      </button>
+    ))}
+  </div>
+</div>
+```
+
+);
+}
+
+// ─── FOOD SEARCH ROW ──────────────────────────────────────────────────────────
+function FoodSearchRow({ food, onAdd }) {
+const [grams, setGrams] = useState(“100”);
+return (
+<div style={{
+padding: “10px 12px”, borderBottom: “1px solid #21262d”,
+display: “flex”, justifyContent: “space-between”, alignItems: “center”,
+background: “#0d1117”
+}}>
+<div>
+<div style={{ fontSize: 13, fontWeight: 600 }}>{food.name}</div>
+<div style={{ fontSize: 11, color: “#8b949e” }}>
+<span style={{ color: “#00f5d4” }}>P {food.per100.p}</span> ·
+<span style={{ color: “#ffd166” }}> C {food.per100.c}</span> ·
+<span style={{ color: “#ff6b6b” }}> F {food.per100.f}</span>
+<span style={{ marginLeft: 4 }}>{food.per100.cal}kcal</span>
+</div>
+</div>
+<div style={{ display: “flex”, gap: 6, alignItems: “center” }}>
+<input type=“number” value={grams} onChange={e => setGrams(e.target.value)}
+style={{
+width: 52, background: “#010409”, border: “1px solid #30363d”,
+borderRadius: 6, color: “#e6edf3”, padding: “6px 6px”, fontSize: 13,
+outline: “none”, textAlign: “center”, fontFamily: “‘Orbitron’, monospace”
+}} />
+<span style={{ fontSize: 11, color: “#8b949e” }}>g</span>
+<button onClick={() => onAdd(food, grams)}
+style={{
+padding: “6px 12px”, borderRadius: 6, border: “none”,
+background: “#00f5d4”, color: “#010409”, fontSize: 12, fontWeight: 700, cursor: “pointer”
+}}>+</button>
+</div>
+</div>
+);
+}
